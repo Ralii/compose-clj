@@ -1,0 +1,2 @@
+{:lint-as {compose.core/defeffect clojure.core/defn
+           compose.core/defcontract clojure.core/defn}}

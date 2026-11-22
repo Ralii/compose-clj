@@ -1,0 +1,13 @@
+{:deps {}
+ :tasks
+ {nrepl {:doc "Start nREPL server on port 7888"
+         :task (shell "clojure" "-M:dev:test:nrepl")}
+
+  test {:doc "Run tests with Kaocha"
+        :task (shell "clojure" "-M:test" "-m" "kaocha.runner")}
+
+  lint {:doc "Lint sources and tests with clj-kondo"
+        :task (shell "clj-kondo" "--lint" "src" "test")}
+
+  install {:doc "Build the jar and install it into the local Maven repository"
+           :task (shell "clojure" "-T:build" "install")}}}

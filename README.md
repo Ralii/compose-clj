@@ -1,0 +1,178 @@
+# compose-clj
+
+Generative checks for Clojure functions with side effects, built on Malli.
+
+Two definitions:
+
+- **`defeffect`** defines one external capability: a database query, a clock
+  read, an HTTP request.
+- **`defcontract`** defines a function with guarantees: Malli input and output
+  schemas plus postconditions.
+
+`compose.check/check` calls a contract with generated arguments. Every effect is
+replaced during the check, so no effect body ever runs. An effect the contract
+calls checks its arguments against its `:input` schema and returns values
+generated from its `:output` schema.
+
+What this adds to Malli:
+
+- **Effects never run in a check.** Malli treats every function with a schema
+  the same, so `malli.instrument/check` would call your real database functions
+  with generated arguments.
+- **Effect return values are part of the generated case.** They shrink together
+  with the arguments, and the printed seed replays the same failure. A Malli
+  function generator draws fresh random output on every call, outside
+  test.check's control.
+- **Failures show every effect call:** its arguments and what it returned.
+
+Requires Clojure 1.12 and Malli 0.20.
+
+## Effects
+
+```clojure
+(ns app.scores.db
+  (:require [compose.core :refer [defeffect]]))
+
+(defeffect find-scores
+  "Returns every score of the user."
+  {:input [:cat :any :int]
+   :output [:vector :int]}
+  [database user-id]
+  (jdbc/execute! database ["select score from scores where user_id = ?" user-id]))
+```
+
+The result is an ordinary `defn`. The option map is the `defn` attribute map:
+`:input` (a Malli `:cat` schema of the arguments) and `:output` are required, and
+any other keys become Var metadata as usual.
+
+## Contracts
+
+```clojure
+(ns app.scores.core
+  (:require [compose.core :refer [defcontract]]
+            [app.scores.db :as scores-db]))
+
+(defn ascending?
+  [_arguments output]
+  (= output (sort output)))
+
+(defcontract ranked-scores
+  "Returns the user's scores in ascending order."
+  {:input [:cat :any :int]
+   :output [:vector :int]
+   :ensures [ascending?]}
+  [database user-id]
+  (vec (sort (scores-db/find-scores database user-id))))
+```
+
+Contracts call effects and other contracts directly. Each `:ensures` predicate is
+called as `(predicate argument-vector output)`. Symbols become Vars, so
+redefining a predicate takes effect immediately; anonymous functions work too.
+
+Both macros store a Malli function schema in `:malli/schema`, with the
+`:ensures` predicates as the schema's guard. Malli instrumentation therefore
+works unchanged:
+
+```clojure
+(malli.instrument/collect! {:ns ['app.scores.core]})
+(malli.instrument/instrument!)   ; now checks input, output, and :ensures on every call
+```
+
+Don't use `malli.instrument/check` on effects: it calls them for real.
+
+## Checking
+
+```clojure
+(require '[compose.check :as check])
+
+(check/check #'app.scores.core/ranked-scores)
+;; => #:check{:contract app.scores.core/ranked-scores, :passed? true, :tests 100,
+;;            :trials 100, :seed 1795343882187,
+;;            :effects [app.scores.db/find-scores], :failure nil}
+
+(check/check-all ['app.scores.core] {:trials 200})
+
+(println (check/format-report (check/check #'app.scores.core/unsorted-scores)))
+```
+
+```text
+FAIL app.scores.core/unsorted-scores (6 of 100 cases, seed 1795343882339)
+  arguments: [nil 0]
+  effect calls:
+    app.scores.db/find-scores [nil 0] => [0 -1]
+  output: [0 -1]
+  ensures failed: app.scores.core/ascending?
+  replay: (compose.check/check #'app.scores.core/unsorted-scores {:seed 1795343882339})
+```
+
+A case fails when the contract throws, returns a value outside `:output`, breaks
+an `:ensures` predicate, or calls an effect with arguments outside that effect's
+`:input`. That last one catches mistakes like passing a string id where the
+effect takes an integer.
+
+In a test:
+
+```clojure
+(deftest ranked-scores-test
+  (let [report (check/check #'app.scores.core/ranked-scores)]
+    (is (:check/passed? report) (check/format-report report))))
+```
+
+Options: `:trials` (default 100), `:seed`, and `:max-effect-calls` (default
+1000). The last one is how many times one case may call one effect; it stops a
+loop over an effect, such as paging until an empty page, from hanging the check.
+
+### How effects are generated
+
+- Every loaded `defeffect` is replaced during a check, not only the ones the
+  contract is expected to call. Nothing has to declare which effects a contract
+  uses.
+- The check discovers which effects the contract reaches. If a contract calls an
+  effect that has no generated values yet, the check starts again with that
+  effect included and the same seed. The report lists the reached effects in
+  `:check/effects`.
+- Each effect gets one to three generated return values per case. Its nth call
+  returns the nth value and later calls repeat the last one. Shrinking moves
+  toward a single value.
+- Contracts called by the checked contract run for real, with the same
+  generated effects.
+
+## Limits
+
+- **Generated effects don't keep state.** `find-scores` doesn't return what
+  `save-score!` just stored, and generated values can be impossible in
+  practice, such as duplicate primary keys. Contracts that depend on a
+  sequence of effect calls need ordinary integration tests.
+- **Checks replace Var roots.** Don't run checks in parallel with each other or
+  with code that uses the same effects.
+- **One arity per definition.** Multi-arity definitions are rejected.
+- **The input schema must be generatable.** A check whose schema Malli can't
+  generate, such as `[:fn pos?]`, fails with `:check/error`. Add `:gen/gen` or
+  use a generatable schema.
+
+## clj-kondo
+
+Both macros have the shape of `defn` with an attribute map, so clj-kondo lints
+them as `defn`: unresolved symbols in schemas and `:ensures`, arity mismatches
+at call sites, and go-to-definition all work. The library exports the
+configuration; import it once per project:
+
+```bash
+clj-kondo --copy-configs --dependencies --lint "$(clojure -Spath)"
+```
+
+or add it by hand:
+
+```edn
+{:lint-as {compose.core/defeffect clojure.core/defn
+           compose.core/defcontract clojure.core/defn}}
+```
+
+## Development
+
+```bash
+bb test     # Kaocha
+bb lint     # clj-kondo
+bb nrepl    # nREPL on port 7888
+cljstyle fix src test
+```
