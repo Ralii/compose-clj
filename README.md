@@ -25,7 +25,16 @@ What this adds to Malli:
   test.check's control.
 - **Failures show every effect call:** its arguments and what it returned.
 
-Requires Clojure 1.12 and Malli 0.20.
+## Install
+
+```clojure
+{:deps {io.github.ralii/compose-clj {:mvn/version "0.1.0"}}}
+```
+
+Requires Clojure 1.12 and Malli 0.20. The library is not on Clojars yet; build
+and install it into your local Maven repository from this checkout with
+`bb install`. Then set up clj-kondo once, as described under
+[clj-kondo](#clj-kondo).
 
 ## Effects
 
@@ -174,5 +183,6 @@ or add it by hand:
 bb test     # Kaocha
 bb lint     # clj-kondo
 bb nrepl    # nREPL on port 7888
+bb install  # build the jar and install it into ~/.m2; restart consuming REPLs after reinstalling
 cljstyle fix src test
 ```
