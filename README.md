@@ -9,16 +9,16 @@ Two definitions:
 - **`defcontract`** defines a function with guarantees: Malli input and output
   schemas plus postconditions.
 
-`compose.check/check` calls a contract with generated arguments. Every effect is
-replaced during the check, so no effect body ever runs. An effect the contract
-calls checks its arguments against its `:input` schema and returns values
-generated from its `:output` schema.
+`compose.check/check` calls a contract with generated arguments. While the
+contract runs, the checker replaces loaded effect Vars with stand-ins that
+validate their arguments against `:input` and return values generated from
+`:output`.
 
 What this adds to Malli:
 
-- **Effects never run in a check.** Malli treats every function with a schema
-  the same, so `malli.instrument/check` would call your real database functions
-  with generated arguments.
+- **Calls through effect Vars use generated results.** A contract can call a
+  database effect through its Var without touching the database.
+  `malli.instrument/check` does not replace effects.
 - **Effect return values are part of the generated case.** They shrink together
   with the arguments, and the printed seed replays the same failure. A Malli
   function generator draws fresh random output on every call, outside
@@ -38,16 +38,24 @@ and install it into your local Maven repository from this checkout with
 
 ## Effects
 
+This example uses `com.github.seancorfield/next.jdbc` and a JDBC driver in the
+application. It expects a `scores` table with integer `user_id` and `score`
+columns.
+
 ```clojure
 (ns app.scores.db
-  (:require [compose.core :refer [defeffect]]))
+  (:require [compose.core :refer [defeffect]]
+            [next.jdbc :as jdbc]
+            [next.jdbc.result-set :as result-set]))
 
 (defeffect find-scores
   "Returns every score of the user."
   {:input [:cat :any :int]
    :output [:vector :int]}
   [database user-id]
-  (jdbc/execute! database ["select score from scores where user_id = ?" user-id]))
+  (mapv :score (jdbc/execute! database
+                              ["select score from scores where user_id = ?" user-id]
+                              {:builder-fn result-set/as-unqualified-lower-maps})))
 ```
 
 The result is an ordinary `defn`. The option map is the `defn` attribute map:
@@ -133,9 +141,9 @@ loop over an effect, such as paging until an empty page, from hanging the check.
 
 ### How effects are generated
 
-- Every loaded `defeffect` is replaced during a check, not only the ones the
-  contract is expected to call. Nothing has to declare which effects a contract
-  uses.
+- Every loaded `defeffect` Var is replaced while the checker invokes the
+  contract, not only the ones the contract is expected to call. Nothing has to
+  declare which effects a contract uses.
 - The check discovers which effects the contract reaches. If a contract calls an
   effect that has no generated values yet, the check starts again with that
   effect included and the same seed. The report lists the reached effects in
@@ -152,8 +160,14 @@ loop over an effect, such as paging until an empty page, from hanging the check.
   `save-score!` just stored, and generated values can be impossible in
   practice, such as duplicate primary keys. Contracts that depend on a
   sequence of effect calls need ordinary integration tests.
-- **Checks replace Var roots.** Don't run checks in parallel with each other or
-  with code that uses the same effects.
+- **Checks replace Var roots.** Call effects through their Vars; a function
+  captured before the check or called with direct linking bypasses the
+  replacement. Don't run checks in parallel with each other or with code that
+  uses the same effects.
+- **Effect replacements end when the contract returns.** The checker restores
+  the real effects before validating the result and calling `:ensures`. Keep
+  postconditions and schema predicates pure, and realize any lazy work that
+  calls effects before returning.
 - **One arity per definition.** Multi-arity definitions are rejected.
 - **The input schema must be generatable.** A check whose schema Malli can't
   generate, such as `[:fn pos?]`, fails with `:check/error`. Add `:gen/gen` or
