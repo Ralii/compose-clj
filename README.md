@@ -4,9 +4,11 @@
 
 - Use `defeffect` for impure actions: read a file, query a database, call an API.
 - Use `defcontract` for what a module accepts, returns, and promises to callers.
-- Run `check-all` to test those promises across your app. Compose generates
-  inputs and effect results from Malli schemas, so you don't write mocks or
-  run the real effects during the contract call.
+**Compose runs your real contract code and mocks only the effects.** For each
+check, it generates arguments from the contract's Malli `:input` schema, calls
+the function, and supplies generated results from each called effect's
+`:output` schema. Then it checks the contract's result against `:output` and
+`:ensures`. No hand-written mocks.
 
 ## Example
 
@@ -41,9 +43,8 @@ One module reads scores from a file. Another promises to return them sorted.
 
 ## Checking
 
-Check one contract at the REPL. Compose makes up scores instead of reading a
-file. If you remove the sort, the report shows a small failing example and a
-seed to replay it.
+Compose makes up a file path and the scores, then runs your real sorting code.
+If you remove the sort, the report shows a failing example and a seed to replay it.
 
 ```clojure
 (require '[app.scores :as scores] '[compose.check :as check])
