@@ -132,6 +132,27 @@
              (set (map :check/contract (filter :check/passed? reports))))))))
 
 
+(deftest check-all-root-namespace-test
+  (let [namespace-symbols '[compose.check-test.app
+                            compose.check-test.app.orders.internal
+                            compose.check-test.app-tools]]
+    (try
+      (doseq [namespace-symbol namespace-symbols]
+        (binding [*ns* (create-ns namespace-symbol)]
+          (eval '(compose.core/defcontract ready {:input [:cat] :output :keyword} [] :ready))))
+      (testing "a root matches itself and loaded descendants, not similarly named namespaces"
+        (let [reports (check/check-all 'compose.check-test.app {:trials 2 :seed 42})]
+          (is (= '[compose.check-test.app/ready
+                   compose.check-test.app.orders.internal/ready]
+                 (mapv :check/contract reports)))
+          (is (every? :check/passed? reports))
+          (is (= [2 2] (mapv :check/tests reports)))))
+      (testing "the root is not required when it has not been loaded"
+        (is (= [] (check/check-all 'compose.check-test.unloaded))))
+      (finally
+        (run! remove-ns namespace-symbols)))))
+
+
 (deftest format-report-test
   (let [report (check/check #'scores/unsorted-scores options)
         text (check/format-report report)]

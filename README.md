@@ -139,26 +139,31 @@ loop over an effect, such as paging until an empty page, from hanging the check.
 
 ### Check the whole application
 
-Pass `check-all` a list of every application namespace that defines contracts.
-It loads those namespaces and returns one report per `defcontract`. It does not
-scan the classpath or check contracts in unlisted namespaces, so update the
-list when you add a namespace with contracts.
+Load your application, then pass its root namespace symbol to `check-all`.
+`(check/check-all 'app)` checks contracts in `app` and loaded namespaces such as
+`app.scores.core`, but not `app-tools`. It does not scan the classpath or load
+namespaces. If a separate entry point loads more contracts, require it too.
 
-Add a test like this to run all your contract checks with your usual test runner:
+In your test suite, require the application entry point (`app.main` in this
+example) and assert that every report passes:
 
 ```clojure
 (ns app.contracts-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [app.main]
+            [clojure.test :refer [deftest is]]
             [compose.check :as check]))
 
 (deftest application-contracts-test
-  (doseq [report (check/check-all '[app.scores.core app.users.core]
-                                 {:trials 200})]
-    (is (:check/passed? report) (check/format-report report))))
+  (let [reports (check/check-all 'app {:trials 200})]
+    (is (seq reports) "No application contracts found")
+    (doseq [report reports]
+      (is (:check/passed? report) (check/format-report report)))))
 ```
 
-Replace the namespace symbols with your application's own. Run this test
-serially: checks temporarily replace effect Vars.
+To target exact namespaces instead, pass a vector, e.g.
+`(check/check-all '[app.scores.core app.users.core])`. This form requires the
+listed namespaces first. Run either form serially: checks temporarily replace
+effect Vars.
 
 ### How effects are generated
 

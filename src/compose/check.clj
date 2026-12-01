@@ -210,23 +210,34 @@
 
 
 (defn contracts
-  "Every contract Var interned in the namespaces named by `namespace-symbols`,
+  "Find contract Vars in `namespace-scope`.
+
+  A root symbol matches that namespace and its loaded dot-separated descendants
+  without loading anything. A collection of symbols names exact namespaces,
   requiring each namespace first."
-  [namespace-symbols]
-  (run! require namespace-symbols)
-  (->> namespace-symbols
-       (mapcat (comp vals ns-interns))
-       (filter compose/contract?)
-       (sort-by symbol)
-       vec))
+  [namespace-scope]
+  (let [namespaces (if (symbol? namespace-scope)
+                     (let [prefix (str namespace-scope ".")]
+                       (filter (fn [namespace]
+                                 (let [namespace-name (ns-name namespace)]
+                                   (or (= namespace-scope namespace-name)
+                                       (str/starts-with? (str namespace-name) prefix))))
+                               (all-ns)))
+                     (do (run! require namespace-scope)
+                         namespace-scope))]
+    (->> namespaces
+         (mapcat (comp vals ns-interns))
+         (filter compose/contract?)
+         (sort-by symbol)
+         vec)))
 
 
 (defn check-all
-  "Check every contract in the namespaces named by `namespace-symbols`."
-  ([namespace-symbols]
-   (check-all namespace-symbols {}))
-  ([namespace-symbols options]
-   (mapv #(check % options) (contracts namespace-symbols))))
+  "Check every contract in `namespace-scope`; see `contracts` for scope rules."
+  ([namespace-scope]
+   (check-all namespace-scope {}))
+  ([namespace-scope options]
+   (mapv #(check % options) (contracts namespace-scope))))
 
 
 (defn- format-explanation
