@@ -107,8 +107,6 @@ Don't use `malli.instrument/check` on effects: it calls them for real.
 ;;            :trials 100, :seed 1795343882187,
 ;;            :effects [app.scores.db/find-scores], :failure nil}
 
-(check/check-all ['app.scores.core] {:trials 200})
-
 (println (check/format-report (check/check #'app.scores.core/unsorted-scores)))
 ```
 
@@ -138,6 +136,29 @@ In a test:
 Options: `:trials` (default 100), `:seed`, and `:max-effect-calls` (default
 1000). The last one is how many times one case may call one effect; it stops a
 loop over an effect, such as paging until an empty page, from hanging the check.
+
+### Check the whole application
+
+Pass `check-all` a list of every application namespace that defines contracts.
+It loads those namespaces and returns one report per `defcontract`. It does not
+scan the classpath or check contracts in unlisted namespaces, so update the
+list when you add a namespace with contracts.
+
+Add a test like this to run all your contract checks with your usual test runner:
+
+```clojure
+(ns app.contracts-test
+  (:require [clojure.test :refer [deftest is]]
+            [compose.check :as check]))
+
+(deftest application-contracts-test
+  (doseq [report (check/check-all '[app.scores.core app.users.core]
+                                 {:trials 200})]
+    (is (:check/passed? report) (check/format-report report))))
+```
+
+Replace the namespace symbols with your application's own. Run this test
+serially: checks temporarily replace effect Vars.
 
 ### How effects are generated
 
