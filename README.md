@@ -1,46 +1,33 @@
 # compose-clj
 
-Generative checks for Clojure functions with side effects, built on Malli.
+**Make your Clojure application check its own contracts.**
 
-Two definitions:
+Use `defeffect` for impure operations like database queries, HTTP requests,
+and clock reads. Use `defcontract` for the promises one module makes to
+another: what it accepts, what it returns, and what must be true of the result.
+Then run `check-all` to test those promises across your application.
 
-- **`defeffect`** defines one external capability: a database query, a clock
-  read, an HTTP request.
-- **`defcontract`** defines a function with guarantees: Malli input and output
-  schemas plus postconditions.
+Compose uses your Malli schemas to generate both the inputs to your contracts
+and the values their effects return. Your application logic runs as written,
+but calls through effect Vars get generated values instead of making real
+requests. You can test how modules work together without writing a mock for
+each test or starting a database.
 
-`compose.check/check` calls a contract with generated arguments. While the
-contract runs, the checker replaces loaded effect Vars with stand-ins that
-validate their arguments against `:input` and return values generated from
-`:output`.
+When a check fails, Compose shrinks the inputs and effect results together and
+shows you the counterexample, the effect calls, and a seed to replay it.
 
-What this adds to Malli:
+## See it in action
 
-- **Calls through effect Vars use generated results.** A contract can call a
-  database effect through its Var without touching the database.
-  `malli.instrument/check` does not replace effects.
-- **Effect return values are part of the generated case.** They shrink together
-  with the arguments, and the printed seed replays the same failure. A Malli
-  function generator draws fresh random output on every call, outside
-  test.check's control.
-- **Failures show every effect call:** its arguments and what it returned.
+A scores module needs to promise callers that scores arrive in ascending order.
+The database module only promises to return a vector of integers. Compose lets
+you check that the scores module keeps its promise even when the database
+returns scores out of order.
 
-## Install
+### 1. Mark the database query as an effect
 
-```clojure
-{:deps {io.github.ralii/compose-clj {:mvn/version "0.1.0"}}}
-```
-
-Requires Clojure 1.12 and Malli 0.20. The library is not on Clojars yet; build
-and install it into your local Maven repository from this checkout with
-`bb install`. Then set up clj-kondo once, as described under
-[clj-kondo](#clj-kondo).
-
-## Effects
-
-This example uses `com.github.seancorfield/next.jdbc` and a JDBC driver in the
-application. It expects a `scores` table with integer `user_id` and `score`
-columns.
+This example uses `next.jdbc` and a JDBC driver in the application, with a
+`scores` table containing integer `user_id` and `score` columns. The generated
+checks below don't need that table or a running database.
 
 ```clojure
 (ns app.scores.db
@@ -58,11 +45,10 @@ columns.
                               {:builder-fn result-set/as-unqualified-lower-maps})))
 ```
 
-The result is an ordinary `defn`. The option map is the `defn` attribute map:
-`:input` (a Malli `:cat` schema of the arguments) and `:output` are required, and
-any other keys become Var metadata as usual.
+### 2. State the promise at the module boundary
 
-## Contracts
+The output schema says `ranked-scores` returns integers in a vector. The
+postcondition adds the guarantee callers actually need: they're sorted.
 
 ```clojure
 (ns app.scores.core
@@ -82,74 +68,50 @@ any other keys become Var metadata as usual.
   (vec (sort (scores-db/find-scores database user-id))))
 ```
 
-Contracts call effects and other contracts directly. Each `:ensures` predicate is
-called as `(predicate argument-vector output)`. Symbols become Vars, so
-redefining a predicate takes effect immediately; anonymous functions work too.
-
-Both macros store a Malli function schema in `:malli/schema`, with the
-`:ensures` predicates as the schema's guard. Malli instrumentation therefore
-works unchanged:
+### 3. Check one contract
 
 ```clojure
-(malli.instrument/collect! {:ns ['app.scores.core]})
-(malli.instrument/instrument!)   ; now checks input, output, and :ensures on every call
+(require '[app.scores.core :as scores]
+         '[compose.check :as check])
+
+(:check/passed? (check/check #'scores/ranked-scores))
+;; => true
 ```
 
-Don't use `malli.instrument/check` on effects: it calls them for real.
-
-## Checking
+Try removing the sort so `ranked-scores` returns the effect's result directly.
+The output still matches `[:vector :int]`, but the check finds a case that
+breaks `ascending?`:
 
 ```clojure
-(require '[compose.check :as check])
-
-(check/check #'app.scores.core/ranked-scores)
-;; => #:check{:contract app.scores.core/ranked-scores, :passed? true, :tests 100,
-;;            :trials 100, :seed 1795343882187,
-;;            :effects [app.scores.db/find-scores], :failure nil}
-
-(println (check/format-report (check/check #'app.scores.core/unsorted-scores)))
+(println (check/format-report (check/check #'scores/ranked-scores {:seed 42})))
 ```
 
 ```text
-FAIL app.scores.core/unsorted-scores (6 of 100 cases, seed 1795343882339)
+FAIL app.scores.core/ranked-scores (4 of 100 cases, seed 42)
   arguments: [nil 0]
   effect calls:
     app.scores.db/find-scores [nil 0] => [0 -1]
   output: [0 -1]
   ensures failed: app.scores.core/ascending?
-  replay: (compose.check/check #'app.scores.core/unsorted-scores {:seed 1795343882339})
+  replay: (compose.check/check #'app.scores.core/ranked-scores {:seed 42})
 ```
 
-A case fails when the contract throws, returns a value outside `:output`, breaks
-an `:ensures` predicate, or calls an effect with arguments outside that effect's
-`:input`. That last one catches mistakes like passing a string id where the
-effect takes an integer.
+A case also fails if the contract throws, returns a value outside its output
+schema, or calls an effect with invalid arguments. For example, passing a
+string user ID to `find-scores` fails the check even if the contract returns a
+sorted vector.
 
-In a test:
-
-```clojure
-(deftest ranked-scores-test
-  (let [report (check/check #'app.scores.core/ranked-scores)]
-    (is (:check/passed? report) (check/format-report report))))
-```
-
-Options: `:trials` (default 100), `:seed`, and `:max-effect-calls` (default
-1000). The last one is how many times one case may call one effect; it stops a
-loop over an effect, such as paging until an empty page, from hanging the check.
-
-### Check the whole application
+## Check the whole application
 
 Load your application, then pass its root namespace symbol to `check-all`.
-`(check/check-all 'app)` checks contracts in `app` and loaded namespaces such as
-`app.scores.core`, but not `app-tools`. It does not scan the classpath or load
-namespaces. If a separate entry point loads more contracts, require it too.
-
-In your test suite, require the application entry point (`app.main` in this
-example) and assert that every report passes:
+`(check/check-all 'app)` checks contracts in `app` and its loaded subnamespaces,
+like `app.scores.core`, but not `app-tools`. It doesn't scan the classpath or
+load namespaces. In a larger application, require the entry points that bring
+in your contract namespaces instead of listing each namespace by hand.
 
 ```clojure
 (ns app.contracts-test
-  (:require [app.main]
+  (:require [app.scores.core]
             [clojure.test :refer [deftest is]]
             [compose.check :as check]))
 
@@ -160,57 +122,79 @@ example) and assert that every report passes:
       (is (:check/passed? report) (check/format-report report)))))
 ```
 
-To target exact namespaces instead, pass a vector, e.g.
-`(check/check-all '[app.scores.core app.users.core])`. This form requires the
-listed namespaces first. Run either form serially: checks temporarily replace
-effect Vars.
+To target exact namespaces instead, use a vector such as
+`(check/check-all '[app.scores.core])`. That form requires the listed
+namespaces before checking them. Both forms return one report per contract.
+Run them serially: checks temporarily replace effect Vars.
 
-### How effects are generated
+## Install
 
-- Every loaded `defeffect` Var is replaced while the checker invokes the
-  contract, not only the ones the contract is expected to call. Nothing has to
-  declare which effects a contract uses.
-- The check discovers which effects the contract reaches. If a contract calls an
-  effect that has no generated values yet, the check starts again with that
-  effect included and the same seed. The report lists the reached effects in
-  `:check/effects`.
-- Each effect gets one to three generated return values per case. Its nth call
-  returns the nth value and later calls repeat the last one. Shrinking moves
-  toward a single value.
-- Contracts called by the checked contract run for real, with the same
-  generated effects.
+Compose is not on Clojars yet. Run `bb install` from this checkout to install
+it into your local Maven repository, then add it to your app's `deps.edn`:
 
-## Limits
+```clojure
+{:deps {io.github.ralii/compose-clj {:mvn/version "0.1.0"}}}
+```
 
-- **Generated effects don't keep state.** `find-scores` doesn't return what
-  `save-score!` just stored, and generated values can be impossible in
-  practice, such as duplicate primary keys. Contracts that depend on a
-  sequence of effect calls need ordinary integration tests.
-- **Checks replace Var roots.** Call effects through their Vars; a function
-  captured before the check or called with direct linking bypasses the
-  replacement. Don't run checks in parallel with each other or with code that
-  uses the same effects.
-- **Effect replacements end when the contract returns.** The checker restores
-  the real effects before validating the result and calling `:ensures`. Keep
-  postconditions and schema predicates pure, and realize any lazy work that
-  calls effects before returning.
-- **One arity per definition.** Multi-arity definitions are rejected.
-- **The input schema must be generatable.** A check whose schema Malli can't
-  generate, such as `[:fn pos?]`, fails with `:check/error`. Add `:gen/gen` or
-  use a generatable schema.
+Requires Clojure 1.12 and Malli 0.20. See [clj-kondo](#clj-kondo) for editor and
+lint support.
 
-## clj-kondo
+## Reference
 
-Both macros have the shape of `defn` with an attribute map, so clj-kondo lints
-them as `defn`: unresolved symbols in schemas and `:ensures`, arity mismatches
-at call sites, and go-to-definition all work. The library exports the
-configuration; import it once per project:
+### Definitions and Malli
 
-```bash
+`defeffect` and `defcontract` define ordinary functions. Both take one
+argument vector and an attribute map with `:input` (a Malli `:cat` or `:catn`
+schema) and `:output`. Other attributes become Var metadata. Contracts can
+also declare `:ensures`: each predicate receives `(argument-vector output)`.
+Named predicates are stored as Vars so redefinitions take effect; anonymous
+functions work too.
+
+Both macros expose a Malli function schema in `:malli/schema`, including a
+guard for the contract's postconditions. Malli instrumentation can validate
+ordinary calls. For generative checks, use Compose rather than
+`malli.instrument/check`, which doesn't replace effects.
+
+### Generated cases
+
+Compose discovers which effects a contract reaches and restarts with the same
+seed when it needs values for a newly reached effect. It generates one to three
+return values per effect per case, uses them in order, and repeats the last
+value on later calls. Called contracts run their real bodies, with the same
+generated effects.
+
+`check` and `check-all` accept these options:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `:trials` | `100` | Number of generated cases per contract. |
+| `:seed` | Chosen at runtime | Reproduce generated cases with the same settings. |
+| `:max-effect-calls` | `1000` | Fail a case that calls the same effect too many times. |
+
+### Limits
+
+- **Only calls through effect Vars are replaced.** Unwrapped I/O, previously
+  captured effect functions, and direct-linked calls still run for real.
+  Don't run checks alongside other checks or code that uses the same effects.
+- **Effects are restored when the contract returns.** Keep postconditions and
+  schema predicates pure, and realize any lazy work that calls effects before
+  returning.
+- **Generated effects have no state.** A generated read doesn't see a previous
+  write. Use integration tests for real database or service behavior.
+- **Malli must be able to generate values.** Contract inputs and reached effect
+  outputs need generators. Add `:gen/gen` where Malli can't infer one; otherwise
+  the check reports a `:check/error`.
+
+### clj-kondo
+
+Compose exports lint configuration so clj-kondo treats both macros like `defn`.
+Import it once per project:
+
+```sh
 clj-kondo --copy-configs --dependencies --lint "$(clojure -Spath)"
 ```
 
-or add it by hand:
+Or add it by hand:
 
 ```edn
 {:lint-as {compose.core/defeffect clojure.core/defn
@@ -219,10 +203,10 @@ or add it by hand:
 
 ## Development
 
-```bash
+```sh
 bb test     # Kaocha
 bb lint     # clj-kondo
 bb run-dev  # local nREPL; the chosen port is printed and written to .nrepl-port
-bb install  # build the jar and install it into ~/.m2; restart consuming REPLs after reinstalling
+bb install  # install the JAR locally; restart consuming REPLs after reinstalling
 cljstyle fix src test
 ```
