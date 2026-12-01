@@ -1,7 +1,10 @@
 {:deps {}
  :tasks
- {nrepl {:doc "Start nREPL server on port 7888"
-         :task (shell "clojure" "-M:dev:test:nrepl")}
+ {run-dev {:doc "Start a local nREPL with the dev and test classpaths"
+           :task (shell "clojure" "-M:dev:test:nrepl")}
+
+  nrepl {:doc "Alias for run-dev"
+         :depends [run-dev]}
 
   test {:doc "Run tests with Kaocha"
         :task (shell "clojure" "-M:test" "-m" "kaocha.runner")}

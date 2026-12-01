@@ -217,7 +217,7 @@ or add it by hand:
 ```bash
 bb test     # Kaocha
 bb lint     # clj-kondo
-bb nrepl    # nREPL on port 7888
+bb run-dev  # local nREPL; the chosen port is printed and written to .nrepl-port
 bb install  # build the jar and install it into ~/.m2; restart consuming REPLs after reinstalling
 cljstyle fix src test
 ```
